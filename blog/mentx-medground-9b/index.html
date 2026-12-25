@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teaching a 9B Model to See More Accurately: Medical Visual Grounding & Self-Evolving Training in MentX-MedGround-9B | MentX Blog</title>
+<meta name="description" content="Medical visual grounding and self-evolving training behind MentX-MedGround-9B.">
+<meta property="og:title" content="Teaching a 9B Model to See More Accurately: Medical Visual Grounding & Self-Evolving Training in MentX-MedGround-9B | MentX Blog">
+<meta property="og:description" content="Medical visual grounding and self-evolving training behind MentX-MedGround-9B.">
+<link rel="icon" type="image/png" href="../../assets/mentx_logo.png">
+<link rel="stylesheet" href="../../assets/style.css">
+<link rel="canonical" href="https://mentx-medai.github.io/blog/mentx-medground-9b/">
+<meta property="og:url" content="https://mentx-medai.github.io/blog/mentx-medground-9b/">
+<meta property="og:type" content="article">
+<meta property="og:image" content="https://mentx-medai.github.io/blog/mentx-medground-9b/assets/mentx_rsi_architecture.png">
+<meta property="og:image:alt" content="MentX-MedGround-9B training and self-evolution architecture">
+<meta name="twitter:card" content="summary_large_image">
+</head>
+<body>
+<header class="site-header"><div class="inner">
+  <a class="brand" href="../../"><img src="../../assets/mentx_logo.png" alt="MentX">MentX Blog</a>
+  <nav class="nav">
+    <a href="https://mentx.com/">Website</a>
+    <a href="https://github.com/MentX-MedAI">GitHub</a>
+    <a href="https://huggingface.co/MentX-MedAI">Hugging Face</a>
+  </nav>
+</div></header>
+<main class="container">
+<div class="post-header"><h1>Teaching a 9B Model to See More Accurately: Medical Visual Grounding & Self-Evolving Training in MentX-MedGround-9B</h1><div class="meta">MentX Team · December 25, 2026</div></div>
+<blockquote>
+<p><strong>Author</strong>: MentX Team<br />
+<strong>Resources</strong>: <a href="https://github.com/MentX-MedAI/MentX-MedGround-9B">Model Repo (GitHub)</a> · <a href="https://huggingface.co/MentX-MedAI/MentX-MedGround-9B">Model Weights (HF)</a> · <a href="https://huggingface.co/datasets/MentX-MedAI/MentX-Grounding-Bench">Benchmark Dataset (HF)</a> · <a href="https://github.com/MentX-MedAI/MentX-MedEval">Evaluation Toolkit (GitHub)</a></p>
+</blockquote>
+<hr />
+<h2>1. Technical Diagnosis: Three Counter-Intuitive Failure Modes of General MLLMs in Medical Spatial Grounding</h2>
+<p>Before developing <code>MentX-MedGround-9B</code>, we systematically evaluated mainstream general-purpose and medical multimodal large language models (MLLMs) spanning 9B to <code>2.8T-A104B</code> parameters. Our findings show that the primary bottleneck in clinical visual grounding is not language-backbone scale, but three deceptive failure modes:</p>
+<ol>
+<li><strong>Language Prior Shortcut Masking Spatial Blindness</strong><br />
+   On dual-frame longitudinal CT follow-up, many large models achieve <code>35%–40%</code> direction accuracy across "enlarge / shrink / stable," appearing superficially competent. Yet once the criterion is tightened to <strong><code>Joint Acc@0.50</code></strong> (requiring accurate localization on the prior scan, accurate localization on the current scan, and the correct progression direction simultaneously), many models collapse to single digits or <code>0.00</code>—noting that the random baseline for a balanced three-class task is already <code>33.3%</code>. This suggests that a model may rely on language priors to predict the correct direction even when it fails to locate the target lesion.</li>
+<li><strong>Specificity Illusion &amp; Visual Sycophancy</strong><br />
+   On single-image clinical localization, normal negative scans expose two opposite failure modes: some models exhibit visual sycophancy, hallucinating lesion boxes on healthy scans even under completely neutral prompts; others achieve very high specificity only by being overly conservative and missing most true positive lesions.</li>
+<li><strong>Truncation and Instability Under Long-Chain Thinking</strong><br />
+   While extended chain-of-thought reasoning typically helps in text-only math and coding, it does not consistently translate to gains in medical visual grounding: unconstrained textual reasoning frequently triggers length truncation under evaluation budgets (especially on dual-frame follow-up) and can introduce format failures or localization degradation in some models. This motivates a more compact, vision-grounded reasoning format.</li>
+</ol>
+<p>Together, these three failure modes point to a clear conclusion: <strong>static one-shot SFT or blindly scaling up language parameters does not solve fine-grained medical spatial perception.</strong> In practice, decreasing static training loss does not reliably translate into spatial grounding gains, motivating a shift from one-shot offline fine-tuning to an <strong>objective-feedback-driven, self-evolving training and data iteration loop</strong>.</p>
+<hr />
+<h2>2. System Architecture: How MentX-RSI Unifies Training, Data Self-Iteration, and Anti-Forgetting</h2>
+<p>Medical visual grounding offers a structural advantage unavailable in open-ended QA: <strong>programmatically verifiable geometric and physical metrics</strong> (spatial IoU, zero-box constraints on negative scans, and dual-frame <code>mm/px</code> physical size-change verification). We refer to our verifiable-feedback, data-and-model co-evolution workflow as <strong>MentX-RSI</strong> (Recursive Self-Improvement), uniting progressive three-stage post-training, internal dev-split non-regression gates, and feedback-driven training pool iteration inside a single loop.</p>
+<p>Three roles participate in the loop with clear separation of responsibilities:</p>
+<ul>
+<li><strong>Trained Model (Candidate <span class="math"><var>M</var><sub><var>t</var></sub></span>)</strong>: The <code>MentX-MedGround-9B</code> candidate checkpoint produced in Round <span class="math"><var>t</var></span> (initialized from base <code>Qwen/Qwen3.5-9B</code> as <span class="math"><var>M</var><sub>0</sub></span>). It is both the <strong>subject of optimization</strong> and the <strong>source of diagnostic signals</strong>—its predictions on internal dev splits and its GRPO rollout records from training expose current weaknesses, hard cases, and suspected label noise.</li>
+<li><strong>RSI Orchestrator (RSI Agent)</strong>: Powered by a general-purpose AI coding agent (e.g., Codex) equipped with encapsulated CLI tools and Skills, acting as the <strong>analysis and decision hub</strong>—scheduling gate evaluations, aggregating <span class="math"><var>M</var><sub><var>t</var></sub></span>'s outputs for slice-level error attribution (diagnosis), proposing training-pool updates and training configuration adjustments (decision), and launching the next training round once approved (execution).</li>
+<li><strong>Engineering Team</strong>: Responsible for <strong>setting objectives and final sign-off</strong>—defining optimization targets and gate thresholds, reviewing training-pool and configuration updates, and approving the final frozen release candidate.</li>
+</ul>
+<p>In short: <strong><span class="math"><var>M</var><sub><var>t</var></sub></span> surfaces the failure signals, the RSI Agent diagnoses issues and proposes/executes updates, and the engineering team sets goals and signs off on key decisions.</strong></p>
+<div align="center">
+<p><img alt="MentX-MedGround-9B Training and Self-Evolution Architecture" src="assets/mentx_rsi_architecture.png" /></p>
+<p><em>Figure 1. The MentX-RSI training loop and independent evaluation after the model weights are frozen.</em></p>
+</div>
+<p>The training loop uses only results from internal development sets and feedback from training. Once the engineering team approves the model and freezes its weights, we evaluate it on four benchmark suites outside the loop under a common protocol.</p>
+<hr />
+<h3>2.1 Training Pipeline (A): Progressive Three-Stage Post-Training</h3>
+<h4>Stage 1: Visual Representation Anchoring</h4>
+<p>Starting from <code>Qwen/Qwen3.5-9B</code>, we apply multi-task dense localization supervision across five clinical modalities (CT, MRI, X-ray, Ultrasound, and GI Endoscopy) to anchor fine-grained medical spatial features while preserving general medical vision-language competence.</p>
+<h4>Stage 2: Perception–Reasoning Decoupling</h4>
+<p>To reduce interference from lengthy reasoning, we train the model to describe what it sees before predicting lesion coordinates in thinking mode:</p>
+<ul>
+<li>Inside <code>&lt;think&gt;</code>, the model focuses on concise, image-grounded observations—lesion location, morphology/attenuation, and dual-frame relative change cues—avoiding unfocused verbalization;</li>
+<li>After <code>&lt;/think&gt;</code>, the output converges cleanly to normalized <code>[0, 1000]</code> coordinates and structured JSON.</li>
+</ul>
+<p>The frozen release model achieves its strongest performance in Thinking mode on both single-image localization and dual-frame follow-up, with <strong>0% length truncation</strong> under our evaluation token budget.</p>
+<h4>Stage 3: Verifiable Spatial Reinforcement Learning (GRPO)</h4>
+<p>Medical lesion localization is inherently verifiable in geometry. The same coordinate offset may barely affect a large mass yet completely miss a tiny nodule—an error structure poorly captured by standard token-level SFT cross-entropy.</p>
+<p>To align optimization directly with spatial task metrics, we apply <strong>GRPO</strong> driven by verifiable spatial rewards (computed deterministically against ground-truth annotations, without subjective model-based judges):</p>
+<ul>
+<li><strong>Tiered Spatial Matching Reward</strong>: Assigns graded rewards based on predicted-vs-GT IoU tiers, providing differentiated feedback across localization accuracies;</li>
+<li><strong>Negative &amp; False-Positive Constraint</strong>: Rewards clean empty outputs on negative scans and penalizes extraneous boxes, balancing positive recall with negative specificity;</li>
+<li><strong>Dual-Frame Spatial–Progression Joint Reward</strong>: Jointly scores prior-frame box accuracy, current-frame box accuracy, progression direction, and physical magnitude, coupling cross-frame tracking with follow-up judgment.</li>
+</ul>
+<hr />
+<h3>2.2 Iteration Loop (B → C → D): Internal Dev Gates, Data Self-Iteration &amp; Anti-Forgetting</h3>
+<p>Running training only once yields static post-training rather than self-evolution. <strong>MentX-RSI</strong> turns each round's objective feedback into targeted training-pool improvements for the next round—<strong>with failure signals coming from the trained model's own outputs, analysis and update proposals handled by the RSI Agent, and review/approval held by the engineering team</strong>:</p>
+<blockquote>
+<p>Round <span class="math"><var>t</var></span> produces candidate <span class="math"><var>M</var><sub><var>t</var></sub></span> → deterministic evaluators score <span class="math"><var>M</var><sub><var>t</var></sub></span> on internal dev splits while the RSI Agent checks preset thresholds (<strong>B: Dev Gates</strong>) → the RSI Agent aggregates <span class="math"><var>M</var><sub><var>t</var></sub></span>'s dev failures and training rollout records for slice attribution (<strong>C: Attribution</strong>) → the RSI Agent proposes training-pool and configuration updates, which are executed after team review (<strong>D: Self-Iteration</strong>) → the next round continues from a gate-passing checkpoint rather than retraining from the base model each round.</p>
+</blockquote>
+<h4>Step B: Internal Dev Non-Regression Gates</h4>
+<p>Gates answer <strong>"Does this round pass?"</strong> Gate evaluation runs exclusively on local <strong>internal development splits (Dev)</strong>: after candidate <span class="math"><var>M</var><sub><var>t</var></sub></span> is trained, the RSI Agent schedules independent deterministic evaluators to check three gates against preset thresholds:</p>
+<ul>
+<li><strong>Dev Gate 1 (Single-Image Grounding &amp; Negative Retention)</strong>: Evaluates lesion localization accuracy and how often the model correctly returns no boxes on negative scans;</li>
+<li><strong>Dev Gate 2 (Longitudinal Physical Follow-Up)</strong>: Evaluates dual-frame joint localization and physical-scale progression consistency on internal dev splits;</li>
+<li><strong>Dev Gate 3 (General Medical Anti-Forgetting Gate)</strong>: Uses an internal general medical multimodal dev split to verify round-by-round that spatial specialization has not degraded foundational medical understanding, classification, or OCR.</li>
+</ul>
+<p><strong>Why embed general medical capability retention directly as an in-loop gate?</strong><br />
+Intensive training on lesion localization can weaken a small medical model’s general vision-language and clinical reasoning skills. In MentX-RSI, anti-forgetting is not an afterthought—it is a <strong>per-round gate constraint</strong>. Whenever a localization recipe causes Dev Gate 3 to regress, that candidate is held back and the RSI Agent proposes a general replay adjustment for team review and execution in the next round, keeping spatial specialization and general competence in balance.</p>
+<h4>Steps C &amp; D: Slice Error Attribution &amp; Training-Pool Self-Iteration</h4>
+<p>Gates only yield pass/fail; attribution and iteration answer <strong>"Where are the gaps, and what changes next?"</strong> Diagnostic signals come directly from the model's own outputs, while slice aggregation and update proposals are performed by the RSI Agent:</p>
+<ul>
+<li><strong><span class="math"><var>M</var><sub><var>t</var></sub></span>'s Failures on Internal Dev Splits</strong> (collected during gate evaluation): Sliced by <strong>modality, anatomical region, negative scans, and follow-up decision boundaries</strong> to pinpoint specific failure regimes;</li>
+<li><strong>GRPO Rollout Records Logged During Training</strong> (rollouts and verifiable rewards of the policy on training-pool samples): Samples with persistently low rewards or consistent model outputs that strongly contradict ground-truth labels are flagged as hard cases or suspected label noise.</li>
+</ul>
+<p>Synthesizing these signals, the RSI Agent proposes targeted updates to the <strong>training pool</strong> and training configuration for Round <span class="math"><var>t</var>+1</span>, executed after team review across three axes:</p>
+<ol>
+<li><strong>Training-Pool Noise Cleaning</strong>: Suspected mislabeled candidates undergo human verification before the RSI Agent removes or corrects noisy annotations, steadily improving supervision purity;</li>
+<li><strong>Hard-Negative &amp; Boundary Rebalancing</strong>: Based on slice attribution, hard negatives (confusable anatomical artifacts, negative-scan false positives) and high-leverage follow-up boundary cases are selectively reinforced;</li>
+<li><strong>Anti-Forgetting Replay Adjustment</strong>: When Dev Gate 3 signals general-capability drift, general medical replay proportions are adjusted and verified for net gain in the next gate check.</li>
+</ol>
+<p>Self-evolution operates at two levels: <strong>signal progression</strong>—hard-case and label-noise cues originate from the trained model itself, and the stronger <span class="math"><var>M</var><sub><var>t</var>+1</sub></span> trained on the cleaner pool surfaces even subtler errors in the following round—and <strong>accumulated experience</strong>, as each round's slice diagnoses and outcome records inform subsequent proposals. Across multiple iterations, negative-scan false positives, follow-up direction errors, and cross-modality gaps steadily converge while gate-passing candidates stay within target bounds on general medical capability.</p>
+<h4>Outside the Loop: Post-Freeze Evaluation on Four Benchmarks</h4>
+<p>Once a gate-passing candidate converges on internal dev splits and receives engineering sign-off, its <strong>weights are frozen</strong> and evaluated outside the loop across four benchmarks: the open-source clinical benchmark <code>MentX-Grounding-Bench</code>, the public multi-image benchmark <code>MedSG-Bench</code>, <strong>6 held-out external clinical cohorts excluded from training</strong>, and a same-split 441-question <strong><code>MedBench 5.0</code> VLM Self-Test</strong> comparison against base <code>Qwen3.5-9B</code>. This two-tier architecture—<strong>in-loop dev gating plus post-freeze benchmark evaluation</strong>—helps ensure objective, reproducible results.</p>
+<hr />
+<h3>2.3 Engineering Practice: Lightweight RSI Orchestration via AI Coding Agents + Skills</h3>
+<p>Operating a continuous self-evolution loop does not require building a monolithic custom orchestration platform from scratch. In practice, our RSI Agent is implemented by encapsulating data validation, training dispatch, evaluation execution, and slice error analysis as CLI tools and <strong>Skills</strong>, orchestrated by a general-purpose AI coding agent (such as Codex). All metrics are computed by independent deterministic programs, while training-pool/configuration updates and final release sign-off remain under engineering team review.</p>
+<p>This approach reduces repetitive engineering work, allowing the team to focus on objective design, data quality governance, and critical decision review.</p>
+<hr />
+<h2>3. Anti-Shortcut Engineering in Independent Evaluation</h2>
+<p>To measure genuine clinical spatial grounding and minimize evaluation shortcuts, we built four anti-shortcut principles into the open-sourced <code>MentX-Grounding-Bench</code>:</p>
+<ul>
+<li><strong>Eliminating Textual Shortcuts</strong>: Positive and negative scans targeting the same anatomical region and localization objective use consistent neutral prompts to reduce wording-based guessing, with question order randomized via a fixed seed;</li>
+<li><strong>Preventing Precision–Recall Gaming</strong>: False-positive boxes on normal negative scans are penalized directly in the global <code>Overall F1@0.50</code> denominator, preventing models from gaming recall via over-prediction or gaming specificity via excessive abstention;</li>
+<li><strong>Penalizing Direction Guessing</strong>: Dual-frame follow-up requires the model to account for each scan’s pixel spacing (<code>mm/px</code>). A case counts as correct under <code>Joint Acc@0.50</code> only when both frames achieve <code>IoU ≥ 0.50</code> <strong>and</strong> the progression direction is correct;</li>
+<li><strong>External Cross-Domain Verification</strong>: Patient-level deduplication is enforced between training and evaluation data, and 6 held-out external clinical cohorts (including coronary DSA and transvaginal/ovarian ultrasound) are evaluated post-freeze to test cross-domain transfer.</li>
+</ul>
+<hr />
+<h2>4. End-to-End Results &amp; Capability Boundaries</h2>
+<p>Following full-pipeline post-training and closed-loop iteration, the frozen <code>MentX-MedGround-9B</code> achieves the following end-to-end results across our four benchmark suites (see the <a href="https://github.com/MentX-MedAI/MentX-MedGround-9B">Model Repo README</a> for full per-benchmark tables):</p>
+<ul>
+<li><strong>Clinical Grounding &amp; Longitudinal Follow-Up (<code>MentX-Grounding-Bench</code>)</strong>: Reaches <strong><code>44.76</code></strong> single-image <code>T1 Overall F1@0.50</code> (vs. <code>16.49</code> base) and <strong><code>84.81%</code></strong> negative specificity; lifts dual-frame <code>T2 Joint Acc@0.50</code> from <code>0.00</code> to <strong><code>38.89</code></strong> (&gt;3× the <code>2.8T</code> flagship), with <strong>0% length truncation</strong> under our evaluation budget;</li>
+<li><strong>Public Multi-Image Benchmark (<code>MedSG-Bench</code>, 9,630 questions)</strong>: Achieves <strong><code>51.40</code></strong> <code>mIoU</code> (<strong><code>6.39×</code></strong> base <code>8.05</code>), ranking first among evaluated open-source general and medical MLLMs;</li>
+<li><strong>External Cross-Domain Generalization (6 Held-Out Clinical Cohorts)</strong>: Under a unified evaluation protocol, mean <code>mIoU</code> across 6 cohorts excluded from training rises from <code>25.97</code> to <strong><code>37.16</code></strong> (<strong><code>1.43×</code></strong>), spanning unseen coronary DSA and transvaginal/ovarian ultrasound;</li>
+<li><strong>General Medical Capability Retention (<code>MedBench 5.0</code> VLM Self-Test, same 441 questions)</strong>: 12-task overall score improves <strong><code>48.3 → 53.3</code> (<code>+5.0</code>)</strong>, preserving general medical competence while substantially strengthening spatial grounding.</li>
+</ul>
+<h3>Honest Capability Boundaries</h3>
+<ol>
+<li><strong>2D Single-Slice Information Ceiling</strong>: Operating on 2D slices imposes an inherent physical ceiling on tiny abdominal tumors or subtle subpleural nodules that require contiguous multi-slice 3D context to distinguish reliably;</li>
+<li><strong>Long-Tail External Regression</strong>: While the model achieves substantial gains on 5 of the 6 external clinical cohorts, it exhibits a dip on <code>MR-US_Prostate_Holdout</code> relative to base (<code>23.29 → 18.92</code>, <code>-4.37</code>), indicating room for further robustness under atypical cross-modal prompts;</li>
+<li><strong>Macro-Imaging Scope &amp; Safety Boundary</strong>: Training targets macroscopic clinical imaging (radiology, ultrasound, endoscopy) and does not automatically generalize to cell nucleus detection in histopathology images. <code>MentX-MedGround-9B</code> is an open-source research component, <strong>not a medical device</strong>, and must not be used independently for clinical diagnosis or treatment.</li>
+</ol>
+<hr />
+<h2>5. Single-GPU Deployment &amp; Role in Modular Clinical Systems</h2>
+<p>In engineering practice, <code>MentX-MedGround-9B</code> is positioned as a <strong>lightweight, verifiable, single-GPU visual perception component</strong> within larger clinical AI workflows:</p>
+<ul>
+<li><strong>Single-GPU Serving</strong>: Deployable as an OpenAI-compatible service on a single GPU via <code>vLLM</code>; deterministic greedy decoding (<code>temperature=0.0</code>) is recommended to eliminate coordinate jitter and emit standardized <code>[0, 1000]</code> JSON boxes with negative/progression conclusions;</li>
+<li><strong>Reliable Visual Premises for Upper-Layer Reasoning</strong>: In complex clinical workflows, key imaging slices can be routed to <code>MentX-MedGround-9B</code> first for spatial localization and negative verification, passing structured visual evidence to larger clinical reasoning models or multi-agent orchestrators that integrate EHRs and lab results—letting reasoning handle reasoning, and perception handle perception.</li>
+</ul>
+<p>Looking ahead, the MentX team will continue advancing the <strong>MentX-RSI</strong> paradigm toward even stronger lightweight visual perception models, broader clinical modality coverage, and deeper integration with clinical reasoning models and multi-agent systems.</p>
+</main>
+<footer class="site-footer">© 2026 MentX · <a href="https://mentx.com/">mentx.com</a></footer>
+</body>
+</html>
